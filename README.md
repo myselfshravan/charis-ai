@@ -1,28 +1,55 @@
-# Charis · AI Fashion Agent
+# Charis — an AI stylist that shops a live catalog of 209k products
 
-A production-grade, **mobile-first** chat UI for a fashion shopping agent. Built with **Vite + React + TypeScript + Tailwind + shadcn/ui**.
+**Ask for "linen shirts under ₹2,000" and Charis queries a real fashion catalog through MCP, then hands back swipeable product cards — prices, discounts, images, links. Zero hallucinated products. Mobile-first. One process to deploy.**
 
+![CI](https://github.com/myselfshravan/charis-ai/actions/workflows/ci.yml/badge.svg)
+
+## What it does
+
+- **Talks shopping, answers with real data.** Every product answer comes from live tool calls into the `fashion-explore` MCP server — ~209k products, price history, brands, sources.
+- **Renders products as cards, everything else as Markdown.** The agent replies with prose plus a typed JSON product block; the UI splits them into a card grid (with discount badges) and rich Markdown (tables, lists, links).
+- **Refuses to make things up.** The backend detects fabricated replies — product cards without a catalog tool call, placeholder `example.com` URLs — and retries, or fails loudly instead of showing fake products.
+- **Feels like an app on your phone.** `100dvh` layout, safe-area insets, 16px inputs (no iOS zoom), big touch targets, vertical cards that never scroll sideways. Chat history persists per device.
+- **Keeps every secret server-side.** The browser only ever talks to `/api/chat`; the Groq key and MCP token never leave the server.
+
+## Why it's cool
+
+Most "AI shopping assistants" are a chatbot glued to a product search box. Charis gives a frontier open-weight model (`openai/gpt-oss-120b` on Groq) **direct, typed SQL tools over a real catalog** via Groq's remote-MCP support — no RAG pipeline, no embeddings, no glue code. The model decides which queries to run, the server polices the output, the UI turns it into a storefront. The whole agent loop is ~230 lines of framework-agnostic JS shared by an Express server *and* a Vercel function.
+
+## How it works
+
+```mermaid
+flowchart LR
+  U[Phone / browser<br/>React + Tailwind] -- POST /api/chat --> S[chat-core.js<br/>Express or Vercel fn]
+  S -- Responses API + MCP tool --> G[Groq<br/>gpt-oss-120b]
+  G -- typed SQL tools --> M[(fashion-explore MCP<br/>~209k products)]
+  M --> G
+  G -- prose + json product block --> S
+  S -- fabrication check / retry --> U
+  U -- parseReply --> C[Product cards + Markdown]
 ```
-user prompt → Groq Responses API → fashion-explore MCP → Groq → UI
-```
 
-A small backend (`server/index.js`) holds all secrets and makes the Groq call; the frontend only ever
-talks to `/api/chat`. In production the same server also serves the built frontend — one process.
+1. `src/lib/api.ts` posts the chat history to `/api/chat` (or a built-in offline stub when `VITE_API_URL` is empty).
+2. `server/chat-core.js` calls Groq's Responses API with the `fashion-explore` MCP attached as a remote tool (`require_approval: "never"`).
+3. The model runs as many catalog queries as it needs, then answers with one sentence plus a fenced JSON array of products.
+4. The server checks for fabrication and retries once on botched tool calls; analytics (PostHog) is prod-only and bounded so it never delays a reply.
+5. `src/lib/products.ts` splits the reply into product cards and Markdown.
 
-## Quick start
+## Quickstart
+
+**See it in 30 seconds — no keys needed** (offline demo data):
 
 ```bash
 npm install
-cp .env.example .env      # then fill in GROQ_API_KEY and MCP_AUTH_TOKEN
-npm run dev               # web on :5173, API on :8787
+npm run dev:web           # http://localhost:5173
 ```
 
-`npm run dev` runs both the Vite frontend **and** the backend together. The frontend calls
-`/api/chat`, which Vite proxies to the backend (`server/index.js`) — that's where the Groq call
-to the fashion-explore MCP happens. No secrets ever reach the browser.
+**Run it for real** against Groq + the MCP:
 
-> Want the UI without a backend? Leave `VITE_API_URL` empty and `src/lib/api.ts` falls back to a
-> built-in stub so you can see the full experience offline.
+```bash
+cp .env.example .env      # fill in GROQ_API_KEY (and MCP_AUTH_TOKEN if the MCP has auth on)
+npm run dev               # web on :5173, API on :8787 (Vite proxies /api)
+```
 
 ## Where the keys go
 
@@ -45,11 +72,11 @@ into the browser. Only `VITE_API_URL` (just the path `/api/chat`) is a frontend 
 | Command | Description |
 | --- | --- |
 | `npm run dev` | Frontend + backend together (HMR + `--watch`) |
-| `npm run dev:web` | Frontend only |
+| `npm run dev:web` | Frontend only (offline stub if `VITE_API_URL` is empty) |
 | `npm run dev:api` | Backend only |
 | `npm run build` | Type-check + production build to `dist/` |
-| `npm run start` | Run the production server (serves `dist/` + API) |
-| `npm run preview` | Preview the static build (Vite) |
+| `npm start` | Production server: serves `dist/` + `/api/chat` on one port |
+| `npm test` | Unit tests (Vitest): reply parsing, discounts, fabrication detection |
 | `npm run lint` | ESLint |
 
 ## Deploy to production
@@ -107,58 +134,27 @@ The UI is mobile-first: `100dvh` layout, safe-area insets for notches/home-bars,
 zoom), large touch targets, and the agent returns **vertical product cards** (not wide tables) so
 phones never scroll sideways. Add it to a home screen and it behaves like an app.
 
-## Wiring up Groq + MCP
-
-The flow is already wired:
-
-```
-src/lib/api.ts      sendMessage(history) → POST /api/chat        (frontend)
-server/index.js     /api/chat → Groq Responses API + MCP tool     (backend)
-```
-
-**`server/index.js`** is the only thing that touches secrets. It calls:
-
-```jsonc
-POST {GROQ_BASE_URL}/responses          // e.g. https://api.groq.com/openai/v1/responses
-Authorization: Bearer {GROQ_API_KEY}
-{
-  "model": "openai/gpt-oss-120b",
-  "instructions": "<fashion agent system prompt>",
-  "input": messages,
-  "tools": [{
-    "type": "mcp",
-    "server_label": "fashion-explore",
-    "server_url": "https://fashion-mcp.droidvm.dev/mcp",
-    "server_description": "Read-only access to Klydo's fashion catalog DB...",
-    "headers": { "Authorization": "Bearer {MCP_AUTH_TOKEN}" },
-    "require_approval": "never"
-  }]
-}
-```
-
-It then extracts the final assistant text and returns `{ "content": "..." }`. The UI renders that
-as Markdown (tables, links, images), so the system prompt asks the model to format products nicely.
-
-To customise behaviour, edit `SYSTEM_PROMPT` in `server/index.js`. To swap the model, set
-`GROQ_MODEL` in `.env`.
-
 ## Project layout
 
 ```
-server/index.js       ⭐ backend: /api/chat → Groq Responses API + MCP (holds secrets)
+server/chat-core.js   the agent: Groq Responses API + MCP, fabrication guard, analytics (holds secrets)
+server/index.js       Express wrapper; also serves dist/ in production
+api/chat.js           Vercel serverless wrapper around the same core
 src/
-  lib/api.ts          frontend client → POST /api/chat (stub fallback if no VITE_API_URL)
-  hooks/useChat.ts    chat state (messages, loading, error)
-  types/chat.ts       shared types
-  components/
-    ui/               shadcn primitives
-    chat/             ChatPanel, MessageList, MessageBubble, ChatInput, Markdown, TypingIndicator
-  App.tsx · main.tsx · index.css
+  lib/api.ts          frontend client → POST /api/chat (offline stub fallback)
+  lib/products.ts     split replies into product cards + Markdown, discounts, ₹ formatting
+  lib/storage.ts      chat history in localStorage
+  hooks/useSessions.ts  session-aware chat store (new chat, history, abort)
+  components/chat/    ChatPanel, MessageList, MessageBubble, ProductCard/Grid, SessionList, ChatInput, Markdown
+  components/ui/      shadcn primitives
+tests/                Vitest specs
 ```
 
-## About the MCP
+To change the agent's behaviour, edit `SYSTEM_PROMPT` in `server/chat-core.js`. To swap the model, set `GROQ_MODEL`.
 
-`fashion-explore` is a read-only MCP server over Klydo's `fashion-agent` Postgres DB
-(`catalog_products`, `price_history`, brands, sources, ~209k products). It exposes typed SQL tools
-(`execute_sql`, `run_registered_query`, …). The model picks the right tools per query; this UI just
-renders the synthesized answer.
+## Tech stack
+
+**Frontend:** Vite 5 · React 18 · TypeScript · Tailwind CSS · shadcn/ui (Radix) · Framer Motion · react-markdown + GFM
+**Backend:** Node 20+ · Express · Vercel Functions · Groq Responses API with remote MCP tools · PostHog (server-side)
+**Model:** `openai/gpt-oss-120b` on Groq
+**Quality:** Vitest · ESLint · GitHub Actions CI
