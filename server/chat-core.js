@@ -96,7 +96,7 @@ const mcpTool = {
 };
 
 /** Pull the final assistant text out of a Responses API payload. */
-function extractContent(data) {
+export function extractContent(data) {
   if (typeof data.output_text === "string" && data.output_text.trim()) {
     return data.output_text;
   }
@@ -112,7 +112,7 @@ function extractContent(data) {
 }
 
 /** Did the model fake products instead of using the catalog tools? */
-function isFabricated(content, usedTools) {
+export function isFabricated(content, usedTools) {
   if (!content) return false;
   if (/example\.com/i.test(content)) return true; // never appears in real catalog data
   if (content.includes("```json") && !usedTools) return true; // "products" with no tool call
