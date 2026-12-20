@@ -33,10 +33,10 @@ export function Markdown({ content }: { content: string }) {
               className="inline-flex items-center font-medium text-primary underline-offset-2 hover:underline"
             />
           ),
-          img: ({ node: _node, ...props }) => (
-            // eslint-disable-next-line jsx-a11y/alt-text
+          img: ({ node: _node, alt, ...props }) => (
             <img
               {...props}
+              alt={alt ?? ""}
               loading="lazy"
               className="my-2 aspect-[3/4] w-full max-w-[220px] rounded-xl border border-border bg-muted object-cover"
             />
